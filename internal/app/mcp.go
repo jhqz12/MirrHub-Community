@@ -141,6 +141,7 @@ func (s *Service) newMCPServer() *mcp.Server {
 	mcp.AddTool(server, &mcp.Tool{Name: "press_key", Title: "按手机按键", Description: "发送 BACK、HOME、ENTER、RECENTS、VOLUME_UP、VOLUME_DOWN 或 POWER。", Annotations: write}, s.mcpPressKey)
 	mcp.AddTool(server, &mcp.Tool{Name: "control_system_ui", Title: "控制系统面板", Description: "展开或收起通知栏/快捷设置，点亮或关闭屏幕，切换旋转或硬键盘设置。", Annotations: write}, s.mcpSystemCommand)
 	mcp.AddTool(server, &mcp.Tool{Name: "type_text", Title: "输入文本", Description: "向手机当前焦点输入文本；特殊字符可能通过剪贴板粘贴。", Annotations: write}, s.mcpTypeText)
+	mcp.AddTool(server, &mcp.Tool{Name: "set_clipboard", Title: "设置剪贴板并粘贴", Description: "将文本写入手机剪贴板；paste=true 时粘贴到当前焦点输入框。适用于中文等无法通过按键注入的文本。", Annotations: write}, s.mcpSetClipboard)
 	mcp.AddTool(server, &mcp.Tool{Name: "wait_for_screen", Title: "等待屏幕条件", Description: "轮询等待指定包名或 UI 文本出现，超时返回最后观察到的屏幕摘要。", Annotations: readOnly}, s.mcpWaitForScreen)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_apps", Title: "列出已安装应用", Description: "列出设备上应用包名、版本和系统应用标记。", Annotations: readOnly}, s.mcpListApps)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_app_info", Title: "读取应用信息", Description: "读取应用包名、版本和安装状态。", Annotations: readOnly}, s.mcpAppInfo)
@@ -261,6 +262,12 @@ type textInput struct {
 	DeviceID  string `json:"deviceId"`
 	SessionID string `json:"sessionId"`
 	Text      string `json:"text"`
+}
+type clipboardInput struct {
+	DeviceID  string `json:"deviceId"`
+	SessionID string `json:"sessionId"`
+	Text      string `json:"text"`
+	Paste     bool   `json:"paste,omitempty" jsonschema:"when true, paste the clipboard into the currently focused field after setting it"`
 }
 type waitInput struct {
 	DeviceID    string `json:"deviceId"`
@@ -617,6 +624,29 @@ func (s *Service) mcpTypeText(_ context.Context, _ *mcp.CallToolRequest, in text
 		return nil, operationOutput{}, err
 	}
 	return nil, operationOutput{OK: true, DeviceID: in.DeviceID, Operation: "type_text", Message: "Text submitted to focused field", NeedsObservation: true}, nil
+}
+
+func (s *Service) mcpSetClipboard(_ context.Context, _ *mcp.CallToolRequest, in clipboardInput) (*mcp.CallToolResult, operationOutput, error) {
+	if len(in.Text) > 32<<10 {
+		return nil, operationOutput{}, errors.New("text exceeds 32 KiB")
+	}
+	if _, err := s.aiSession(in.DeviceID, in.SessionID); err != nil {
+		return nil, operationOutput{}, err
+	}
+	if err := s.beginAIControl(in.DeviceID, in.SessionID); err != nil {
+		return nil, operationOutput{}, err
+	}
+	encoded, err := encodeControlMessage(mustJSON(map[string]any{"type": "set-clipboard", "text": in.Text, "paste": in.Paste}))
+	if err != nil {
+		return nil, operationOutput{}, err
+	}
+	if err = s.writeAI(in.DeviceID, encoded); err != nil {
+		return nil, operationOutput{}, err
+	}
+	if err := s.waitAIControlError(in.DeviceID, in.SessionID); err != nil {
+		return nil, operationOutput{}, err
+	}
+	return nil, operationOutput{OK: true, DeviceID: in.DeviceID, Operation: "set_clipboard", Message: "Clipboard set on device", NeedsObservation: true}, nil
 }
 
 func (s *Service) mcpWaitForScreen(ctx context.Context, _ *mcp.CallToolRequest, in waitInput) (*mcp.CallToolResult, screenOutput, error) {
